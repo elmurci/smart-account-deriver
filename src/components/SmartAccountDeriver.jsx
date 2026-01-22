@@ -1,138 +1,43 @@
 import React, { useState, useEffect, useCallback } from 'react';
 
-// Simple keccak256 implementation using Web Crypto API workaround
-// For production, use ethers.js or viem
-const keccak256 = (() => {
-  // Keccak-256 constants
-  const ROUND_CONSTANTS = [
-    0x0000000000000001n, 0x0000000000008082n, 0x800000000000808an, 0x8000000080008000n,
-    0x000000000000808bn, 0x0000000080000001n, 0x8000000080008081n, 0x8000000000008009n,
-    0x000000000000008an, 0x0000000000000088n, 0x0000000080008009n, 0x000000008000000an,
-    0x000000008000808bn, 0x800000000000008bn, 0x8000000000008089n, 0x8000000000008003n,
-    0x8000000000008002n, 0x8000000000000080n, 0x000000000000800an, 0x800000008000000an,
-    0x8000000080008081n, 0x8000000000008080n, 0x0000000080000001n, 0x8000000080008008n
-  ];
+// Hardcoded selector for getAddress(address,uint256) = 0x8cb84e18
+const GET_ADDRESS_SELECTOR = '0x8cb84e18';
 
-  const ROTATION_OFFSETS = [
-    [0, 36, 3, 41, 18], [1, 44, 10, 45, 2], [62, 6, 43, 15, 61],
-    [28, 55, 25, 21, 56], [27, 20, 39, 8, 14]
-  ];
+// Network configurations
+const NETWORKS = {
+  1: { name: 'Ethereum Mainnet', explorer: 'https://etherscan.io' },
+  11155111: { name: 'Sepolia', explorer: 'https://sepolia.etherscan.io' },
+  8453: { name: 'Base', explorer: 'https://basescan.org' },
+  84532: { name: 'Base Sepolia', explorer: 'https://sepolia.basescan.org' },
+  42161: { name: 'Arbitrum One', explorer: 'https://arbiscan.io' },
+  10: { name: 'Optimism', explorer: 'https://optimistic.etherscan.io' },
+  137: { name: 'Polygon', explorer: 'https://polygonscan.com' },
+};
 
-  function rotateLeft(x, n) {
-    n = BigInt(n);
-    return ((x << n) | (x >> (64n - n))) & 0xFFFFFFFFFFFFFFFFn;
-  }
-
-  function keccakF(state) {
-    for (let round = 0; round < 24; round++) {
-      const C = [];
-      for (let x = 0; x < 5; x++) {
-        C[x] = state[x][0] ^ state[x][1] ^ state[x][2] ^ state[x][3] ^ state[x][4];
-      }
-      const D = [];
-      for (let x = 0; x < 5; x++) {
-        D[x] = C[(x + 4) % 5] ^ rotateLeft(C[(x + 1) % 5], 1);
-      }
-      for (let x = 0; x < 5; x++) {
-        for (let y = 0; y < 5; y++) {
-          state[x][y] ^= D[x];
-        }
-      }
-
-      const B = Array(5).fill(null).map(() => Array(5).fill(0n));
-      for (let x = 0; x < 5; x++) {
-        for (let y = 0; y < 5; y++) {
-          B[y][(2 * x + 3 * y) % 5] = rotateLeft(state[x][y], ROTATION_OFFSETS[x][y]);
-        }
-      }
-
-      for (let x = 0; x < 5; x++) {
-        for (let y = 0; y < 5; y++) {
-          state[x][y] = B[x][y] ^ ((~B[(x + 1) % 5][y]) & B[(x + 2) % 5][y]);
-        }
-      }
-
-      state[0][0] ^= ROUND_CONSTANTS[round];
-    }
-    return state;
-  }
-
-  return function(input) {
-    let bytes;
-    if (typeof input === 'string') {
-      if (input.startsWith('0x')) input = input.slice(2);
-      bytes = new Uint8Array(input.length / 2);
-      for (let i = 0; i < bytes.length; i++) {
-        bytes[i] = parseInt(input.substr(i * 2, 2), 16);
-      }
-    } else {
-      bytes = input;
-    }
-
-    const rate = 136;
-    const padded = new Uint8Array(Math.ceil((bytes.length + 1) / rate) * rate);
-    padded.set(bytes);
-    padded[bytes.length] = 0x01;
-    padded[padded.length - 1] |= 0x80;
-
-    let state = Array(5).fill(null).map(() => Array(5).fill(0n));
-
-    for (let i = 0; i < padded.length; i += rate) {
-      for (let j = 0; j < rate / 8; j++) {
-        const x = j % 5;
-        const y = Math.floor(j / 5);
-        let lane = 0n;
-        for (let k = 0; k < 8; k++) {
-          lane |= BigInt(padded[i + j * 8 + k]) << BigInt(k * 8);
-        }
-        state[x][y] ^= lane;
-      }
-      state = keccakF(state);
-    }
-
-    let hash = '';
-    outer: for (let y = 0; y < 5; y++) {
-      for (let x = 0; x < 5; x++) {
-        for (let k = 0; k < 8; k++) {
-          if (hash.length >= 64) break outer;
-          const byte = Number((state[x][y] >> BigInt(k * 8)) & 0xFFn);
-          hash += byte.toString(16).padStart(2, '0');
-        }
-      }
-    }
-    return '0x' + hash;
-  };
-})();
-
-// Encode function selector + parameters for getAddress(address,uint256)
+// Encode getAddress(address,uint256) call
 function encodeGetAddressCall(owner, salt) {
-  const selector = keccak256('getAddress(address,uint256)').slice(0, 10);
   const ownerPadded = owner.slice(2).toLowerCase().padStart(64, '0');
   const saltPadded = BigInt(salt).toString(16).padStart(64, '0');
-  return selector + ownerPadded + saltPadded;
+  return GET_ADDRESS_SELECTOR + ownerPadded + saltPadded;
 }
 
 // Popular Account Factory configurations
 const FACTORY_CONFIGS = {
   'SimpleAccount (eth-infinitism)': {
     factory: '0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985',
-    hasGetAddress: true,
+    networks: [1, 11155111, 8453, 84532, 42161, 10, 137],
   },
   'Safe (1.4.1)': {
     factory: '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67',
-    hasGetAddress: false,
+    networks: [1, 8453, 42161, 10, 137],
   },
   'Kernel (ZeroDev)': {
     factory: '0x5de4839a76cf55d0c90e2061ef4386d962E15ae3',
-    hasGetAddress: true,
-  },
-  'Biconomy': {
-    factory: '0x000000a56Aaca3e9a4C479ea6b6CD0DbcB6634F5',
-    hasGetAddress: true,
+    networks: [1, 137, 42161, 10, 8453],
   },
   'Custom': {
     factory: '',
-    hasGetAddress: true,
+    networks: [],
   }
 };
 
@@ -147,11 +52,27 @@ export function SmartAccountDeriver() {
   const [useConnectedWallet, setUseConnectedWallet] = useState(false);
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const [addressSource, setAddressSource] = useState('');
+  const [currentChainId, setCurrentChainId] = useState(null);
+  const [callData, setCallData] = useState('');
 
   const isValidAddress = (address) => {
     return /^0x[a-fA-F0-9]{40}$/.test(address);
   };
+
+  const getNetworkName = (chainId) => {
+    return NETWORKS[chainId]?.name || `Chain ${chainId}`;
+  };
+
+  // Fetch current chain ID
+  const fetchChainId = useCallback(async () => {
+    if (!window.ethereum) return;
+    try {
+      const chainIdHex = await window.ethereum.request({ method: 'eth_chainId' });
+      setCurrentChainId(parseInt(chainIdHex, 16));
+    } catch (err) {
+      console.error('Failed to get chain ID:', err);
+    }
+  }, []);
 
   // Call factory's getAddress function on-chain
   const fetchSmartAccountAddressOnChain = useCallback(async (owner, saltValue, factoryAddress) => {
@@ -159,20 +80,29 @@ export function SmartAccountDeriver() {
       throw new Error('No wallet connected');
     }
 
-    const callData = encodeGetAddressCall(owner, saltValue);
+    const data = encodeGetAddressCall(owner, saltValue);
+    setCallData(data); // For debugging
     
+    console.log('Calling contract:', {
+      to: factoryAddress,
+      data: data,
+      chainId: currentChainId,
+    });
+
     const result = await window.ethereum.request({
       method: 'eth_call',
       params: [{
         to: factoryAddress,
-        data: callData,
+        data: data,
       }, 'latest'],
     });
+
+    console.log('Result:', result);
 
     // Result is 32 bytes, address is in the last 20 bytes
     const address = '0x' + result.slice(-40);
     return address.toLowerCase();
-  }, []);
+  }, [currentChainId]);
 
   const connectWallet = async () => {
     try {
@@ -185,9 +115,10 @@ export function SmartAccountDeriver() {
           setIsConnected(true);
           setUseConnectedWallet(true);
           setError('');
+          await fetchChainId();
         }
       } else {
-        setError('No wallet detected. Please install MetaMask or use WalletConnect.');
+        setError('No wallet detected. Please install MetaMask.');
       }
     } catch (err) {
       setError('Failed to connect wallet: ' + err.message);
@@ -198,6 +129,7 @@ export function SmartAccountDeriver() {
     setIsConnected(false);
     setConnectedAddress('');
     setUseConnectedWallet(false);
+    setCurrentChainId(null);
   };
 
   // Fetch smart account address when inputs change
@@ -206,7 +138,6 @@ export function SmartAccountDeriver() {
     
     if (!isValidAddress(activeAddress)) {
       setSmartAccountAddress('');
-      setAddressSource('');
       return;
     }
 
@@ -215,38 +146,45 @@ export function SmartAccountDeriver() {
     
     if (!isValidAddress(factoryAddress)) {
       setSmartAccountAddress('');
-      setAddressSource('');
       return;
     }
 
-    // Always try to fetch on-chain if wallet is connected
-    if (isConnected && config.hasGetAddress) {
-      setIsLoading(true);
-      fetchSmartAccountAddressOnChain(activeAddress, salt || '0', factoryAddress)
-        .then((address) => {
-          setSmartAccountAddress(address);
-          setAddressSource('on-chain');
-          setError('');
-        })
-        .catch((err) => {
-          setError('Failed to fetch on-chain: ' + err.message);
-          setSmartAccountAddress('');
-          setAddressSource('');
-        })
-        .finally(() => {
-          setIsLoading(false);
-        });
-    } else {
-      // No wallet connected - show message
+    if (!isConnected) {
+      setError('Connect wallet to fetch smart account address');
       setSmartAccountAddress('');
-      setAddressSource('');
-      if (!isConnected) {
-        setError('Connect wallet to fetch smart account address from chain');
-      }
+      return;
     }
-  }, [eoaAddress, connectedAddress, useConnectedWallet, salt, selectedFactory, customFactory, isConnected, fetchSmartAccountAddressOnChain]);
 
-  // Listen for account changes
+    // Check if factory is deployed on current network
+    if (selectedFactory !== 'Custom' && currentChainId && !config.networks.includes(currentChainId)) {
+      setError(`Factory may not be deployed on ${getNetworkName(currentChainId)}. Try switching networks.`);
+    } else {
+      setError('');
+    }
+
+    setIsLoading(true);
+    fetchSmartAccountAddressOnChain(activeAddress, salt || '0', factoryAddress)
+      .then((address) => {
+        setSmartAccountAddress(address);
+        setError('');
+      })
+      .catch((err) => {
+        console.error('Contract call failed:', err);
+        let errorMsg = 'Contract call failed. ';
+        if (err.message?.includes('execution reverted')) {
+          errorMsg += `Factory likely not deployed on ${getNetworkName(currentChainId)}.`;
+        } else {
+          errorMsg += err.message;
+        }
+        setError(errorMsg);
+        setSmartAccountAddress('');
+      })
+      .finally(() => {
+        setIsLoading(false);
+      });
+  }, [eoaAddress, connectedAddress, useConnectedWallet, salt, selectedFactory, customFactory, isConnected, currentChainId, fetchSmartAccountAddressOnChain]);
+
+  // Listen for account and chain changes
   useEffect(() => {
     if (typeof window === 'undefined' || !window.ethereum) return;
 
@@ -261,27 +199,28 @@ export function SmartAccountDeriver() {
       }
     };
 
-    const handleChainChanged = () => {
-      window.ethereum.request({ method: 'eth_accounts' })
-        .then(handleAccountsChanged)
-        .catch(console.error);
+    const handleChainChanged = (chainIdHex) => {
+      setCurrentChainId(parseInt(chainIdHex, 16));
     };
 
     const handleDisconnect = () => {
       setConnectedAddress('');
       setIsConnected(false);
       setUseConnectedWallet(false);
+      setCurrentChainId(null);
     };
 
     window.ethereum.on('accountsChanged', handleAccountsChanged);
     window.ethereum.on('chainChanged', handleChainChanged);
     window.ethereum.on('disconnect', handleDisconnect);
 
+    // Check if already connected on mount
     window.ethereum.request({ method: 'eth_accounts' })
       .then((accounts) => {
         if (accounts && accounts.length > 0) {
           setConnectedAddress(accounts[0]);
           setIsConnected(true);
+          fetchChainId();
         }
       })
       .catch(console.error);
@@ -291,9 +230,10 @@ export function SmartAccountDeriver() {
       window.ethereum.removeListener('chainChanged', handleChainChanged);
       window.ethereum.removeListener('disconnect', handleDisconnect);
     };
-  }, []);
+  }, [fetchChainId]);
 
   const activeAddress = useConnectedWallet ? connectedAddress : eoaAddress;
+  const config = FACTORY_CONFIGS[selectedFactory];
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-purple-900 to-slate-900 p-6">
@@ -326,11 +266,18 @@ export function SmartAccountDeriver() {
                 </button>
               ) : (
                 <>
-                  <div className="flex-1 bg-green-900/30 border border-green-500/30 rounded-xl py-3 px-4 flex items-center gap-2">
-                    <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
-                    <span className="text-green-300 text-sm font-mono truncate">
-                      {connectedAddress}
-                    </span>
+                  <div className="flex-1 bg-green-900/30 border border-green-500/30 rounded-xl py-3 px-4">
+                    <div className="flex items-center gap-2 mb-1">
+                      <div className="w-2 h-2 bg-green-400 rounded-full animate-pulse"></div>
+                      <span className="text-green-300 text-sm font-mono truncate">
+                        {connectedAddress}
+                      </span>
+                    </div>
+                    {currentChainId && (
+                      <span className="text-xs text-slate-400">
+                        Network: {getNetworkName(currentChainId)}
+                      </span>
+                    )}
                   </div>
                   <button
                     onClick={disconnectWallet}
@@ -388,9 +335,6 @@ export function SmartAccountDeriver() {
                     : 'border-slate-600'
                 }`}
               />
-              {eoaAddress && !isValidAddress(eoaAddress) && (
-                <p className="text-red-400 text-xs mt-1">Invalid Ethereum address</p>
-              )}
             </div>
           )}
 
@@ -409,9 +353,14 @@ export function SmartAccountDeriver() {
               ))}
             </select>
             {selectedFactory !== 'Custom' && (
-              <p className="text-slate-400 text-xs mt-1 font-mono">
-                Factory: {FACTORY_CONFIGS[selectedFactory].factory}
-              </p>
+              <div className="mt-2">
+                <p className="text-slate-400 text-xs font-mono">
+                  Factory: {config.factory}
+                </p>
+                <p className="text-slate-500 text-xs mt-1">
+                  Available on: {config.networks.map(id => getNetworkName(id)).join(', ')}
+                </p>
+              </div>
             )}
           </div>
 
@@ -428,6 +377,9 @@ export function SmartAccountDeriver() {
                 placeholder="0x..."
                 className="w-full bg-slate-700/50 border border-slate-600 rounded-xl py-3 px-4 text-white font-mono text-sm placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500"
               />
+              <p className="text-yellow-400 text-xs mt-1">
+                ⚠️ Factory must have getAddress(address,uint256) function
+              </p>
             </div>
           )}
 
@@ -443,9 +395,6 @@ export function SmartAccountDeriver() {
               placeholder="0"
               className="w-full bg-slate-700/50 border border-slate-600 rounded-xl py-3 px-4 text-white font-mono text-sm placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500"
             />
-            <p className="text-slate-400 text-xs mt-1">
-              Different salts produce different smart account addresses
-            </p>
           </div>
 
           {/* Error Display */}
@@ -464,16 +413,9 @@ export function SmartAccountDeriver() {
           {/* Result */}
           <div className="bg-slate-900/50 rounded-xl p-5 border border-purple-500/30">
             <div className="flex items-center justify-between mb-3">
-              <div className="flex items-center gap-2">
-                <span className="text-purple-300 text-sm font-medium">
-                  Smart Account Address
-                </span>
-                {addressSource === 'on-chain' && (
-                  <span className="bg-green-600/30 text-green-300 text-xs px-2 py-0.5 rounded-full">
-                    On-chain ✓
-                  </span>
-                )}
-              </div>
+              <span className="text-purple-300 text-sm font-medium">
+                Smart Account Address
+              </span>
               {smartAccountAddress && (
                 <button
                   onClick={() => navigator.clipboard.writeText(smartAccountAddress)}
@@ -505,35 +447,42 @@ export function SmartAccountDeriver() {
             </div>
           </div>
 
-          {/* Info Box */}
-          <div className="mt-6 bg-blue-900/20 border border-blue-500/20 rounded-xl p-4">
-            <h3 className="text-blue-300 font-medium text-sm mb-2">How it works</h3>
-            <p className="text-slate-400 text-xs leading-relaxed">
-              This tool calls the factory contract's <code className="text-blue-300">getAddress(owner, salt)</code> function 
-              on-chain to retrieve the deterministic smart account address. This ensures accuracy since the init code 
-              hash varies by factory implementation and deployment.
-            </p>
-          </div>
+          {/* Debug Info (collapsible) */}
+          {callData && (
+            <details className="mt-4">
+              <summary className="text-slate-400 text-xs cursor-pointer hover:text-slate-300">
+                Debug Info
+              </summary>
+              <div className="mt-2 bg-slate-900/50 rounded p-3 text-xs font-mono text-slate-400 break-all">
+                <p>Call data: {callData}</p>
+                <p className="mt-1">Chain ID: {currentChainId}</p>
+              </div>
+            </details>
+          )}
         </div>
 
         {/* Summary Table */}
         {activeAddress && isValidAddress(activeAddress) && (
           <div className="mt-6 bg-slate-800/30 rounded-xl p-4 border border-slate-700">
-            <h3 className="text-purple-300 font-medium text-sm mb-3">Derivation Parameters</h3>
+            <h3 className="text-purple-300 font-medium text-sm mb-3">Parameters</h3>
             <div className="space-y-2 text-xs font-mono">
               <div className="flex justify-between">
-                <span className="text-slate-400">EOA Owner:</span>
+                <span className="text-slate-400">EOA:</span>
                 <span className="text-white truncate ml-4 max-w-xs">{activeAddress}</span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">Factory:</span>
                 <span className="text-white truncate ml-4 max-w-xs">
-                  {selectedFactory === 'Custom' ? customFactory : FACTORY_CONFIGS[selectedFactory].factory}
+                  {selectedFactory === 'Custom' ? customFactory : config.factory}
                 </span>
               </div>
               <div className="flex justify-between">
                 <span className="text-slate-400">Salt:</span>
                 <span className="text-white">{salt || '0'}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="text-slate-400">Network:</span>
+                <span className="text-white">{currentChainId ? getNetworkName(currentChainId) : 'Not connected'}</span>
               </div>
             </div>
           </div>
