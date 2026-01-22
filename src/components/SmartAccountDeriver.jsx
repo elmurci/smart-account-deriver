@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 
 // Simple keccak256 implementation using Web Crypto API workaround
 // For production, use ethers.js or viem
@@ -25,7 +25,6 @@ const keccak256 = (() => {
 
   function keccakF(state) {
     for (let round = 0; round < 24; round++) {
-      // θ step
       const C = [];
       for (let x = 0; x < 5; x++) {
         C[x] = state[x][0] ^ state[x][1] ^ state[x][2] ^ state[x][3] ^ state[x][4];
@@ -40,7 +39,6 @@ const keccak256 = (() => {
         }
       }
 
-      // ρ and π steps
       const B = Array(5).fill(null).map(() => Array(5).fill(0n));
       for (let x = 0; x < 5; x++) {
         for (let y = 0; y < 5; y++) {
@@ -48,21 +46,18 @@ const keccak256 = (() => {
         }
       }
 
-      // χ step
       for (let x = 0; x < 5; x++) {
         for (let y = 0; y < 5; y++) {
           state[x][y] = B[x][y] ^ ((~B[(x + 1) % 5][y]) & B[(x + 2) % 5][y]);
         }
       }
 
-      // ι step
       state[0][0] ^= ROUND_CONSTANTS[round];
     }
     return state;
   }
 
   return function(input) {
-    // Convert hex string to bytes
     let bytes;
     if (typeof input === 'string') {
       if (input.startsWith('0x')) input = input.slice(2);
@@ -74,17 +69,14 @@ const keccak256 = (() => {
       bytes = input;
     }
 
-    // Pad message
-    const rate = 136; // 1088 bits for keccak256
+    const rate = 136;
     const padded = new Uint8Array(Math.ceil((bytes.length + 1) / rate) * rate);
     padded.set(bytes);
     padded[bytes.length] = 0x01;
     padded[padded.length - 1] |= 0x80;
 
-    // Initialize state
     let state = Array(5).fill(null).map(() => Array(5).fill(0n));
 
-    // Absorb
     for (let i = 0; i < padded.length; i += rate) {
       for (let j = 0; j < rate / 8; j++) {
         const x = j % 5;
@@ -98,7 +90,6 @@ const keccak256 = (() => {
       state = keccakF(state);
     }
 
-    // Squeeze (only need 32 bytes)
     let hash = '';
     outer: for (let y = 0; y < 5; y++) {
       for (let x = 0; x < 5; x++) {
@@ -113,74 +104,35 @@ const keccak256 = (() => {
   };
 })();
 
-// Encode packed bytes
-function encodePacked(...args) {
-  let result = '';
-  for (const arg of args) {
-    if (typeof arg === 'string') {
-      result += arg.startsWith('0x') ? arg.slice(2) : arg;
-    } else if (typeof arg === 'bigint' || typeof arg === 'number') {
-      result += BigInt(arg).toString(16).padStart(64, '0');
-    }
-  }
-  return result;
-}
-
-// ABI encode
-function abiEncode(types, values) {
-  let result = '';
-  for (let i = 0; i < types.length; i++) {
-    if (types[i] === 'address') {
-      result += values[i].slice(2).toLowerCase().padStart(64, '0');
-    } else if (types[i] === 'uint256') {
-      result += BigInt(values[i]).toString(16).padStart(64, '0');
-    }
-  }
-  return result;
-}
-
-// Compute CREATE2 address
-function computeCreate2Address(deployer, salt, initCodeHash) {
-  const saltHex = BigInt(salt).toString(16).padStart(64, '0');
-  const packed = 'ff' + deployer.slice(2).toLowerCase() + saltHex + initCodeHash.slice(2);
-  const hash = keccak256(packed);
-  return '0x' + hash.slice(26);
+// Encode function selector + parameters for getAddress(address,uint256)
+function encodeGetAddressCall(owner, salt) {
+  const selector = keccak256('getAddress(address,uint256)').slice(0, 10);
+  const ownerPadded = owner.slice(2).toLowerCase().padStart(64, '0');
+  const saltPadded = BigInt(salt).toString(16).padStart(64, '0');
+  return selector + ownerPadded + saltPadded;
 }
 
 // Popular Account Factory configurations
 const FACTORY_CONFIGS = {
   'SimpleAccount (eth-infinitism)': {
     factory: '0x91E60e0613810449d098b0b5Ec8b51A0FE8c8985',
-    // SimpleAccount uses: keccak256(abi.encodePacked(proxyCreationCode, abi.encode(accountImpl, abi.encodeCall(initialize, (owner)))))
-    computeInitCodeHash: (owner) => {
-      // Simplified - actual implementation would need the exact proxy bytecode
-      const initializeSelector = keccak256('initialize(address)').slice(0, 10);
-      const initData = initializeSelector + owner.slice(2).toLowerCase().padStart(64, '0');
-      return keccak256(abiEncode(['address'], [owner]) + initData.slice(2));
-    }
+    hasGetAddress: true,
   },
   'Safe (1.4.1)': {
     factory: '0x4e1DCf7AD4e460CfD30791CCC4F9c8a4f820ec67',
-    computeInitCodeHash: (owner) => {
-      // Safe proxy creation code hash depends on singleton and setup data
-      return keccak256(abiEncode(['address'], [owner]));
-    }
+    hasGetAddress: false,
   },
   'Kernel (ZeroDev)': {
     factory: '0x5de4839a76cf55d0c90e2061ef4386d962E15ae3',
-    computeInitCodeHash: (owner) => {
-      return keccak256(abiEncode(['address'], [owner]));
-    }
+    hasGetAddress: true,
   },
   'Biconomy': {
     factory: '0x000000a56Aaca3e9a4C479ea6b6CD0DbcB6634F5',
-    computeInitCodeHash: (owner) => {
-      return keccak256(abiEncode(['address'], [owner]));
-    }
+    hasGetAddress: true,
   },
   'Custom': {
     factory: '',
-    computeInitCodeHash: (owner, customInitCodeHash) => customInitCodeHash || '0x'
+    hasGetAddress: true,
   }
 };
 
@@ -189,19 +141,39 @@ export function SmartAccountDeriver() {
   const [salt, setSalt] = useState('0');
   const [selectedFactory, setSelectedFactory] = useState('SimpleAccount (eth-infinitism)');
   const [customFactory, setCustomFactory] = useState('');
-  const [customInitCodeHash, setCustomInitCodeHash] = useState('');
   const [smartAccountAddress, setSmartAccountAddress] = useState('');
   const [isConnected, setIsConnected] = useState(false);
   const [connectedAddress, setConnectedAddress] = useState('');
   const [useConnectedWallet, setUseConnectedWallet] = useState(false);
   const [error, setError] = useState('');
+  const [isLoading, setIsLoading] = useState(false);
+  const [addressSource, setAddressSource] = useState('');
 
-  // Validate Ethereum address
   const isValidAddress = (address) => {
     return /^0x[a-fA-F0-9]{40}$/.test(address);
   };
 
-  // Connect wallet using window.ethereum (MetaMask, WalletConnect, etc.)
+  // Call factory's getAddress function on-chain
+  const fetchSmartAccountAddressOnChain = useCallback(async (owner, saltValue, factoryAddress) => {
+    if (!window.ethereum) {
+      throw new Error('No wallet connected');
+    }
+
+    const callData = encodeGetAddressCall(owner, saltValue);
+    
+    const result = await window.ethereum.request({
+      method: 'eth_call',
+      params: [{
+        to: factoryAddress,
+        data: callData,
+      }, 'latest'],
+    });
+
+    // Result is 32 bytes, address is in the last 20 bytes
+    const address = '0x' + result.slice(-40);
+    return address.toLowerCase();
+  }, []);
+
   const connectWallet = async () => {
     try {
       if (typeof window !== 'undefined' && window.ethereum) {
@@ -228,49 +200,57 @@ export function SmartAccountDeriver() {
     setUseConnectedWallet(false);
   };
 
-  // Compute smart account address
+  // Fetch smart account address when inputs change
   useEffect(() => {
     const activeAddress = useConnectedWallet ? connectedAddress : eoaAddress;
     
     if (!isValidAddress(activeAddress)) {
       setSmartAccountAddress('');
+      setAddressSource('');
       return;
     }
 
-    try {
-      const config = FACTORY_CONFIGS[selectedFactory];
-      const factoryAddress = selectedFactory === 'Custom' ? customFactory : config.factory;
-      
-      if (!isValidAddress(factoryAddress)) {
-        setSmartAccountAddress('');
-        return;
-      }
-
-      const initCodeHash = selectedFactory === 'Custom' 
-        ? customInitCodeHash 
-        : config.computeInitCodeHash(activeAddress);
-
-      if (!initCodeHash || initCodeHash === '0x') {
-        setSmartAccountAddress('');
-        return;
-      }
-
-      const saltValue = BigInt(salt || '0');
-      const computedAddress = computeCreate2Address(factoryAddress, saltValue, initCodeHash);
-      setSmartAccountAddress(computedAddress);
-      setError('');
-    } catch (err) {
-      setError('Error computing address: ' + err.message);
+    const config = FACTORY_CONFIGS[selectedFactory];
+    const factoryAddress = selectedFactory === 'Custom' ? customFactory : config.factory;
+    
+    if (!isValidAddress(factoryAddress)) {
       setSmartAccountAddress('');
+      setAddressSource('');
+      return;
     }
-  }, [eoaAddress, connectedAddress, useConnectedWallet, salt, selectedFactory, customFactory, customInitCodeHash]);
+
+    // Always try to fetch on-chain if wallet is connected
+    if (isConnected && config.hasGetAddress) {
+      setIsLoading(true);
+      fetchSmartAccountAddressOnChain(activeAddress, salt || '0', factoryAddress)
+        .then((address) => {
+          setSmartAccountAddress(address);
+          setAddressSource('on-chain');
+          setError('');
+        })
+        .catch((err) => {
+          setError('Failed to fetch on-chain: ' + err.message);
+          setSmartAccountAddress('');
+          setAddressSource('');
+        })
+        .finally(() => {
+          setIsLoading(false);
+        });
+    } else {
+      // No wallet connected - show message
+      setSmartAccountAddress('');
+      setAddressSource('');
+      if (!isConnected) {
+        setError('Connect wallet to fetch smart account address from chain');
+      }
+    }
+  }, [eoaAddress, connectedAddress, useConnectedWallet, salt, selectedFactory, customFactory, isConnected, fetchSmartAccountAddressOnChain]);
 
   // Listen for account changes
   useEffect(() => {
     if (typeof window === 'undefined' || !window.ethereum) return;
 
     const handleAccountsChanged = (accounts) => {
-      console.log('Accounts changed:', accounts);
       if (accounts && accounts.length > 0) {
         setConnectedAddress(accounts[0]);
         setIsConnected(true);
@@ -282,7 +262,6 @@ export function SmartAccountDeriver() {
     };
 
     const handleChainChanged = () => {
-      // Refresh accounts on chain change
       window.ethereum.request({ method: 'eth_accounts' })
         .then(handleAccountsChanged)
         .catch(console.error);
@@ -294,12 +273,10 @@ export function SmartAccountDeriver() {
       setUseConnectedWallet(false);
     };
 
-    // Subscribe to events
     window.ethereum.on('accountsChanged', handleAccountsChanged);
     window.ethereum.on('chainChanged', handleChainChanged);
     window.ethereum.on('disconnect', handleDisconnect);
 
-    // Check if already connected on mount
     window.ethereum.request({ method: 'eth_accounts' })
       .then((accounts) => {
         if (accounts && accounts.length > 0) {
@@ -326,7 +303,7 @@ export function SmartAccountDeriver() {
             Smart Account Deriver
           </h1>
           <p className="text-purple-300">
-            Compute deterministic ERC-4337 Smart Account addresses from EOA
+            Fetch ERC-4337 Smart Account addresses from factory contracts
           </p>
         </div>
 
@@ -438,34 +415,20 @@ export function SmartAccountDeriver() {
             )}
           </div>
 
-          {/* Custom Factory Inputs */}
+          {/* Custom Factory Input */}
           {selectedFactory === 'Custom' && (
-            <>
-              <div className="mb-4">
-                <label className="block text-purple-300 text-sm font-medium mb-2">
-                  Custom Factory Address
-                </label>
-                <input
-                  type="text"
-                  value={customFactory}
-                  onChange={(e) => setCustomFactory(e.target.value)}
-                  placeholder="0x..."
-                  className="w-full bg-slate-700/50 border border-slate-600 rounded-xl py-3 px-4 text-white font-mono text-sm placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                />
-              </div>
-              <div className="mb-6">
-                <label className="block text-purple-300 text-sm font-medium mb-2">
-                  Init Code Hash
-                </label>
-                <input
-                  type="text"
-                  value={customInitCodeHash}
-                  onChange={(e) => setCustomInitCodeHash(e.target.value)}
-                  placeholder="0x..."
-                  className="w-full bg-slate-700/50 border border-slate-600 rounded-xl py-3 px-4 text-white font-mono text-sm placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500"
-                />
-              </div>
-            </>
+            <div className="mb-6">
+              <label className="block text-purple-300 text-sm font-medium mb-2">
+                Custom Factory Address
+              </label>
+              <input
+                type="text"
+                value={customFactory}
+                onChange={(e) => setCustomFactory(e.target.value)}
+                placeholder="0x..."
+                className="w-full bg-slate-700/50 border border-slate-600 rounded-xl py-3 px-4 text-white font-mono text-sm placeholder-slate-500 focus:outline-none focus:ring-2 focus:ring-purple-500"
+              />
+            </div>
           )}
 
           {/* Salt Input */}
@@ -487,17 +450,30 @@ export function SmartAccountDeriver() {
 
           {/* Error Display */}
           {error && (
-            <div className="mb-6 bg-red-900/30 border border-red-500/30 rounded-xl p-4">
-              <p className="text-red-300 text-sm">{error}</p>
+            <div className={`mb-6 rounded-xl p-4 ${
+              error.includes('Connect wallet') 
+                ? 'bg-yellow-900/30 border border-yellow-500/30' 
+                : 'bg-red-900/30 border border-red-500/30'
+            }`}>
+              <p className={`text-sm ${
+                error.includes('Connect wallet') ? 'text-yellow-300' : 'text-red-300'
+              }`}>{error}</p>
             </div>
           )}
 
           {/* Result */}
           <div className="bg-slate-900/50 rounded-xl p-5 border border-purple-500/30">
             <div className="flex items-center justify-between mb-3">
-              <span className="text-purple-300 text-sm font-medium">
-                Derived Smart Account
-              </span>
+              <div className="flex items-center gap-2">
+                <span className="text-purple-300 text-sm font-medium">
+                  Smart Account Address
+                </span>
+                {addressSource === 'on-chain' && (
+                  <span className="bg-green-600/30 text-green-300 text-xs px-2 py-0.5 rounded-full">
+                    On-chain ✓
+                  </span>
+                )}
+              </div>
               {smartAccountAddress && (
                 <button
                   onClick={() => navigator.clipboard.writeText(smartAccountAddress)}
@@ -511,10 +487,20 @@ export function SmartAccountDeriver() {
               )}
             </div>
             <div className="font-mono text-lg break-all">
-              {smartAccountAddress ? (
+              {isLoading ? (
+                <span className="text-purple-400 flex items-center gap-2">
+                  <svg className="animate-spin h-5 w-5" viewBox="0 0 24 24">
+                    <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4" fill="none" />
+                    <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4zm2 5.291A7.962 7.962 0 014 12H0c0 3.042 1.135 5.824 3 7.938l3-2.647z" />
+                  </svg>
+                  Fetching from chain...
+                </span>
+              ) : smartAccountAddress ? (
                 <span className="text-green-400">{smartAccountAddress}</span>
               ) : (
-                <span className="text-slate-500">Enter a valid EOA address to derive</span>
+                <span className="text-slate-500">
+                  {isConnected ? 'Enter a valid EOA address' : 'Connect wallet to fetch address'}
+                </span>
               )}
             </div>
           </div>
@@ -523,10 +509,9 @@ export function SmartAccountDeriver() {
           <div className="mt-6 bg-blue-900/20 border border-blue-500/20 rounded-xl p-4">
             <h3 className="text-blue-300 font-medium text-sm mb-2">How it works</h3>
             <p className="text-slate-400 text-xs leading-relaxed">
-              Smart Account addresses are deterministically computed using CREATE2. 
-              The address is derived from the factory address, a salt value, and the 
-              initialization code hash (which includes the owner's EOA). This allows 
-              you to know your smart account address before deployment.
+              This tool calls the factory contract's <code className="text-blue-300">getAddress(owner, salt)</code> function 
+              on-chain to retrieve the deterministic smart account address. This ensures accuracy since the init code 
+              hash varies by factory implementation and deployment.
             </p>
           </div>
         </div>
